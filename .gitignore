@@ -225,3 +225,4 @@ CLAUDE.local.md
 # eval table, but skip raw *.txt traces and any large *.html artefacts.
 evals/*/results/*.txt
 evals/*/results/*.html
+.grok-run/
