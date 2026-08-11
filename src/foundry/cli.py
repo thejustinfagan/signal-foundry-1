@@ -7,6 +7,11 @@ Examples:
   python -m src.foundry.cli jobs retry <id>
   python -m src.foundry.cli health
   python -m src.foundry.cli worker once
+  python -m src.foundry.cli improve run-nightly
+  python -m src.foundry.cli improve status
+  python -m src.foundry.cli improve list-inbox
+  python -m src.foundry.cli improve promote --confirm ...
+  python -m src.foundry.cli improve calibrate
 """
 
 from __future__ import annotations
@@ -132,6 +137,96 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
     )
 
 
+async def _cmd_improve_nightly(args: argparse.Namespace) -> int:
+    from src.foundry.db import close_db, ensure_db_ready
+    from src.foundry.improve.scheduler import run_nightly
+
+    await ensure_db_ready()
+    try:
+        status = await run_nightly(
+            mode=args.mode,
+            include_calibration=not args.no_calibration,
+        )
+        print(json.dumps(status, indent=2, default=str))
+        guards = status.get("guards") or {}
+        ok = all(
+            [
+                guards.get("task1_ok", True),
+                guards.get("task2_ok", True),
+                guards.get("task3_ok", True),
+            ]
+        )
+        return 0 if ok else 1
+    finally:
+        await close_db()
+
+
+async def _cmd_improve_status(args: argparse.Namespace) -> int:
+    from src.foundry.db import close_db, ensure_db_ready
+    from src.foundry.improve.scheduler import improve_status
+
+    await ensure_db_ready()
+    try:
+        print(json.dumps(await improve_status(), indent=2, default=str))
+        return 0
+    finally:
+        await close_db()
+
+
+async def _cmd_improve_promote(args: argparse.Namespace) -> int:
+    from src.foundry.db import close_db, ensure_db_ready
+    from src.foundry.improve.promotion import confirm_promotion
+
+    await ensure_db_ready()
+    try:
+        result = await confirm_promotion(
+            task=args.task,
+            stem=args.stem,
+            from_version=args.from_version,
+            to_version=args.to_version,
+            active_report_path=args.active_report,
+            candidate_report_path=args.candidate_report,
+            confirmed_by=args.confirmed_by,
+            confirm=bool(args.confirm),
+            force=bool(args.force),
+            notes=args.notes or "",
+        )
+        print(json.dumps(result, indent=2, default=str))
+        return 0 if result.get("status") in ("promoted",) else 1
+    finally:
+        await close_db()
+
+
+async def _cmd_improve_list_inbox(args: argparse.Namespace) -> int:
+    from src.foundry.db import close_db, ensure_db_ready
+    from src.foundry.improve.failure_collector import list_inbox_cases
+
+    await ensure_db_ready()
+    try:
+        rows = await list_inbox_cases()
+        print(json.dumps(rows, indent=2, default=str))
+        return 0
+    finally:
+        await close_db()
+
+
+async def _cmd_improve_calibrate(args: argparse.Namespace) -> int:
+    from src.foundry.db import close_db, ensure_db_ready
+    from src.foundry.improve.calibration import build_calibration_report
+
+    await ensure_db_ready()
+    try:
+        report = await build_calibration_report(
+            task=args.task,
+            current_threshold=args.threshold,
+            write=True,
+        )
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    finally:
+        await close_db()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="foundry",
@@ -178,6 +273,44 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--worker-id", default="worker-1")
     w.add_argument("--poll-interval", type=float, default=1.0)
     w.set_defaults(func=lambda a: _run(_cmd_worker(a)))
+
+    # improve (Phase 3)
+    imp = sub.add_parser("improve", help="Progressive improvement controller")
+    imp_sub = imp.add_subparsers(dest="improve_cmd", required=True)
+
+    rn = imp_sub.add_parser("run-nightly", help="Nightly/on-demand eval smoke + status")
+    rn.add_argument(
+        "--mode",
+        default="smoke",
+        choices=["smoke", "normalize_latest"],
+        help="smoke=offline case-count reports (default); normalize_latest=latest results JSON",
+    )
+    rn.add_argument("--no-calibration", action="store_true")
+    rn.set_defaults(func=lambda a: _run(_cmd_improve_nightly(a)))
+
+    st = imp_sub.add_parser("status", help="Improvement controller status JSON")
+    st.set_defaults(func=lambda a: _run(_cmd_improve_status(a)))
+
+    pr = imp_sub.add_parser("promote", help="HITL prompt promotion (requires --confirm)")
+    pr.add_argument("--task", required=True)
+    pr.add_argument("--stem", required=True)
+    pr.add_argument("--from-version", required=True)
+    pr.add_argument("--to-version", required=True)
+    pr.add_argument("--active-report", required=True)
+    pr.add_argument("--candidate-report", required=True)
+    pr.add_argument("--confirmed-by", required=True)
+    pr.add_argument("--confirm", action="store_true", help="Required HITL confirmation")
+    pr.add_argument("--force", action="store_true", help="Override floors (still needs --confirm)")
+    pr.add_argument("--notes", default="")
+    pr.set_defaults(func=lambda a: _run(_cmd_improve_promote(a)))
+
+    li = imp_sub.add_parser("list-inbox", help="List proposed eval cases under evals/_inbox/")
+    li.set_defaults(func=lambda a: _run(_cmd_improve_list_inbox(a)))
+
+    cal = imp_sub.add_parser("calibrate", help="Build offline calibration report")
+    cal.add_argument("--task", default=None)
+    cal.add_argument("--threshold", type=float, default=0.55)
+    cal.set_defaults(func=lambda a: _run(_cmd_improve_calibrate(a)))
 
     return parser
 

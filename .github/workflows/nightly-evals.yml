@@ -1,0 +1,71 @@
+# Optional nightly smoke for Production Foundry improvement controller.
+# Offline by default (no API keys). Does not mutate golden eval sets.
+name: Nightly Foundry Evals
+
+on:
+  schedule:
+    # 06:00 UTC daily
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Eval mode (smoke | normalize_latest)"
+        required: false
+        default: "smoke"
+
+jobs:
+  smoke-improve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Offline unit tests (foundry + improve)
+        run: |
+          pytest tests/test_foundry_improve.py tests/test_foundry_phase1.py -v --tb=short
+
+      - name: Nightly improve smoke
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./data/foundry-ci.db
+          EVIDENCE_PACK_DIR: ./data/packs
+          FOUNDRY_JOBS: "1"
+        run: |
+          mkdir -p data/packs data/published
+          python -m src.foundry.cli improve run-nightly --mode ${{ github.event.inputs.mode || 'smoke' }}
+
+      - name: Guard eval case counts
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          t1 = json.loads(Path("evals/task1/scenarios.json").read_text())
+          t2 = json.loads(Path("evals/task2/eval_set.json").read_text())
+          t3 = json.loads(Path("evals/task3/eval_set.json").read_text())
+          assert len(t1) >= 8, len(t1)
+          assert len(t2) >= 46, len(t2)
+          assert len(t3) >= 37, len(t3)
+          print("eval_counts_ok", len(t1), len(t2), len(t3))
+          PY
+
+      - name: Upload nightly artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundry-nightly-${{ github.run_id }}
+          path: |
+            evals/_inbox/
+            evals/task1/results/foundry_eval_*.json
+            evals/task2/results/foundry_eval_*.json
+            evals/task3/results/foundry_eval_*.json
+          if-no-files-found: ignore

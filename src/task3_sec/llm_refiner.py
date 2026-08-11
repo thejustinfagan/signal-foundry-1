@@ -50,10 +50,24 @@ def _load_prompt(filename: str, fallback: str = "") -> str:
 def _load_versioned_prompt(stem: str, versions: tuple[str, ...] | None = None) -> str:
     """Load latest prompt version from a fallback chain.
 
+    Prefer foundry prompt_registry filesystem resolution when available.
+
     Default chain prefers newest known files first (v4 → v3 → v2 → v1).
     Returns the first non-empty file contents, or empty string if none exist.
     """
     chain = versions or ("v4", "v3", "v2", "v1")
+    try:
+        from src.foundry.improve.prompt_registry import resolve_prompt_text_sync
+
+        text, _ver = resolve_prompt_text_sync(
+            "task3_sec",
+            stem,
+            fallback_versions=chain,
+        )
+        if text:
+            return text
+    except Exception:
+        pass
     for version in chain:
         text = _load_prompt(f"{version}_{stem}.txt")
         if text:

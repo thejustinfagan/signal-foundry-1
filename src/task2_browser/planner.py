@@ -57,7 +57,25 @@ def _load_prompt(filename: str) -> str:
 
 
 def _load_prompt_versioned(stem: str) -> str:
-    """Load latest prompt version (v3 -> v2 -> v1 fallback)."""
+    """Load latest prompt version (v3 -> v2 -> v1 fallback).
+
+    Uses foundry prompt_registry filesystem resolution when available so
+    version discovery stays shared with the improvement controller. Active
+    DB pointers are applied at async call sites via resolve_prompt_text;
+    module constants remain import-safe (sync disk only).
+    """
+    try:
+        from src.foundry.improve.prompt_registry import resolve_prompt_text_sync
+
+        text, _ver = resolve_prompt_text_sync(
+            "task2_browser",
+            stem,
+            fallback_versions=("v3", "v2", "v1"),
+        )
+        if text:
+            return text
+    except Exception:
+        pass
     for version in ("v3", "v2", "v1"):
         text = _load_prompt(f"{version}_{stem}.txt")
         if text:

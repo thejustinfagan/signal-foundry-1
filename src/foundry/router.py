@@ -7,6 +7,7 @@ Phase 2: GitHub webhook intake, outbox status, list jobs.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -180,6 +181,80 @@ async def foundry_outbox_list(
         }
         for r in rows
     ]
+
+
+# --- Phase 3: improvement controller (admin) ---
+
+
+@router.get("/improve/status", tags=["Foundry"])
+async def improve_status_api() -> dict[str, Any]:
+    """Improvement controller status (inbox, registry, guards)."""
+    from src.foundry.improve.scheduler import improve_status
+
+    return await improve_status()
+
+
+@router.get("/improve/promotions", tags=["Foundry"])
+async def list_promotions_api(limit: int = 50) -> list[dict[str, Any]]:
+    """List prompt promotion audit events."""
+    from src.foundry.improve.promotion import list_promotions
+
+    return await list_promotions(limit=limit)
+
+
+@router.post("/improve/promotions/propose", tags=["Foundry"])
+async def propose_promotion_api(body: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate promotion floors without activating (HITL still required)."""
+    from src.foundry.improve.promotion import propose_promotion
+
+    try:
+        return await propose_promotion(
+            task=str(body.get("task") or ""),
+            stem=str(body.get("stem") or ""),
+            from_version=str(body.get("from_version") or ""),
+            to_version=str(body.get("to_version") or ""),
+            active_report_path=str(body.get("active_report_path") or ""),
+            candidate_report_path=str(body.get("candidate_report_path") or ""),
+            epsilon=float(body.get("epsilon", 0.02)),
+            cost_slack=float(body.get("cost_slack", 0.15)),
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=400, detail=str(e)[:300]) from e
+
+
+@router.post("/improve/promotions/confirm", tags=["Foundry"])
+async def confirm_promotion_api(body: dict[str, Any]) -> dict[str, Any]:
+    """Confirm HITL promotion. Requires confirm=true and confirmed_by."""
+    from src.foundry.improve.promotion import confirm_promotion
+
+    try:
+        result = await confirm_promotion(
+            task=str(body.get("task") or ""),
+            stem=str(body.get("stem") or ""),
+            from_version=str(body.get("from_version") or ""),
+            to_version=str(body.get("to_version") or ""),
+            active_report_path=str(body.get("active_report_path") or ""),
+            candidate_report_path=str(body.get("candidate_report_path") or ""),
+            confirmed_by=str(body.get("confirmed_by") or ""),
+            confirm=bool(body.get("confirm")),
+            force=bool(body.get("force")),
+            notes=str(body.get("notes") or ""),
+            epsilon=float(body.get("epsilon", 0.02)),
+            cost_slack=float(body.get("cost_slack", 0.15)),
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=400, detail=str(e)[:300]) from e
+    if result.get("status") == "rejected":
+        raise HTTPException(status_code=400, detail=result.get("error") or "rejected")
+    return result
+
+
+@router.get("/improve/inbox", tags=["Foundry"])
+async def list_inbox_api() -> list[dict[str, Any]]:
+    """List proposed eval cases under evals/_inbox/."""
+    from src.foundry.improve.failure_collector import list_inbox_cases
+
+    return await list_inbox_cases()
 
 
 @router.post("/webhooks/github", tags=["Foundry"])

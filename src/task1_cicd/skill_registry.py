@@ -213,11 +213,24 @@ async def _llm_match(
     """
     from src.llm_provider import get_llm
 
-    prompt_path = PROMPT_DIR / "v1_skill_match.txt"
-    if not prompt_path.exists():
-        raise FileNotFoundError(f"Skill match prompt not found: {prompt_path}")
+    # Prefer foundry registry filesystem resolution; fallback to v1 path
+    prompt_template = ""
+    try:
+        from src.foundry.improve.prompt_registry import resolve_prompt_text_sync
 
-    prompt_template = prompt_path.read_text(encoding="utf-8")
+        prompt_template, _ver = resolve_prompt_text_sync(
+            "task1_cicd",
+            "skill_match",
+            fallback_versions=("v1",),
+        )
+    except Exception:
+        prompt_template = ""
+    if not prompt_template:
+        prompt_path = PROMPT_DIR / "v1_skill_match.txt"
+        if not prompt_path.exists():
+            raise FileNotFoundError(f"Skill match prompt not found: {prompt_path}")
+        prompt_template = prompt_path.read_text(encoding="utf-8")
+
     prompt = prompt_template.replace("{user_input}", raw)
 
     resolved_model = model_name or "moonshotai/kimi-k2.6"
@@ -295,11 +308,22 @@ async def llm_summarize(
     """
     from src.llm_provider import get_llm
 
-    prompt_path = PROMPT_DIR / "v1_result_summary.txt"
-    if not prompt_path.exists():
-        return f"Skill '{skill_name}' completed. See result JSON for details."
+    prompt_template = ""
+    try:
+        from src.foundry.improve.prompt_registry import resolve_prompt_text_sync
 
-    prompt_template = prompt_path.read_text(encoding="utf-8")
+        prompt_template, _ver = resolve_prompt_text_sync(
+            "task1_cicd",
+            "result_summary",
+            fallback_versions=("v1",),
+        )
+    except Exception:
+        prompt_template = ""
+    if not prompt_template:
+        prompt_path = PROMPT_DIR / "v1_result_summary.txt"
+        if not prompt_path.exists():
+            return f"Skill '{skill_name}' completed. See result JSON for details."
+        prompt_template = prompt_path.read_text(encoding="utf-8")
 
     # Trim result JSON to avoid context explosion
     result_str = json.dumps(result, default=str)
