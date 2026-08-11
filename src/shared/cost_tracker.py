@@ -130,6 +130,23 @@ class CostTracker:
             operation=operation,
         )
 
+        # Foundry Phase 3: best-effort dual-write to cost_records (never raises)
+        try:
+            from src.foundry.cost_sink import enqueue_cost_record
+
+            enqueue_cost_record(
+                trace_id=trace_id,
+                task=task,
+                operation=operation,
+                model=model,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                cost_usd=cost_usd,
+                latency_ms=latency_ms,
+            )
+        except Exception:
+            pass
+
         return record
 
     def get_session_summary(self) -> dict:

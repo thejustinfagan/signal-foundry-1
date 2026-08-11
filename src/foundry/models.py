@@ -1,7 +1,9 @@
 """
 SQLAlchemy ORM models for Foundry persistence.
 
-Tables: runs, events, packs, cost_records, prompt_versions, outbox.
+Tables: runs, events, packs, cost_records, prompt_versions, outbox,
+failure_signatures, calibration_samples, promotion_events.
+
 """
 
 from __future__ import annotations
@@ -134,3 +136,61 @@ class OutboxRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class FailureSignatureRow(Base):
+    """Stable failure fingerprints for inbox proposal dedupe (Phase 3)."""
+
+    __tablename__ = "failure_signatures"
+    __table_args__ = (
+        UniqueConstraint("signature_hash", name="uq_failure_signatures_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    signature_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    task: Mapped[str] = mapped_column(String(64), default="", index=True)
+    failure_type: Mapped[str] = mapped_column(String(64), default="")
+    failure_modes_json: Mapped[str] = mapped_column(Text, default="[]")
+    sample_trace_id: Mapped[str] = mapped_column(String(64), default="")
+    sample_job_id: Mapped[str] = mapped_column(String(64), default="")
+    inbox_path: Mapped[str] = mapped_column(Text, default="")
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    meta_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class CalibrationSampleRow(Base):
+    """(confidence, outcome) pairs for offline reliability / ECE (Phase 3)."""
+
+    __tablename__ = "calibration_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task: Mapped[str] = mapped_column(String(64), default="", index=True)
+    trace_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    outcome_success: Mapped[int] = mapped_column(Integer, default=0)  # 1=success, 0=fail
+    label: Mapped[str] = mapped_column(String(64), default="")
+    source: Mapped[str] = mapped_column(String(64), default="run")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    meta_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class PromotionEventRow(Base):
+    """Audit log for prompt promotion / rollback (HITL required)."""
+
+    __tablename__ = "promotion_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    stem: Mapped[str] = mapped_column(String(128), default="", index=True)
+    task: Mapped[str] = mapped_column(String(64), default="")
+    from_version: Mapped[str] = mapped_column(String(32), default="")
+    to_version: Mapped[str] = mapped_column(String(32), default="")
+    action: Mapped[str] = mapped_column(String(32), default="promote")  # promote|rollback|reject
+    confirmed_by: Mapped[str] = mapped_column(String(128), default="")
+    active_report_path: Mapped[str] = mapped_column(Text, default="")
+    candidate_report_path: Mapped[str] = mapped_column(Text, default="")
+    floors_json: Mapped[str] = mapped_column(Text, default="{}")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
