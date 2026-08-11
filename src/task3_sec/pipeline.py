@@ -473,6 +473,29 @@ async def extract_10k(
         status_counts=status_counts,
     )
 
+    # Foundry Phase 1: durable evidence pack (best-effort; never fail the pipeline)
+    try:
+        from src.foundry.packs import write_task3_pack
+
+        pack = await write_task3_pack(
+            result,
+            trace_id=trace_id or "",
+            model_id=model_name or "",
+            pipeline_version="sec-extract-1",
+            input_payload={
+                "cik": filing_metadata.cik,
+                "accession_number": filing_metadata.accession_number,
+                "filing_url": filing_metadata.filing_url,
+            },
+        )
+        if pack is not None:
+            # Attach pack id for callers without changing the public schema contract
+            # (extras live on ProcessingMetadata only if we extend it later).
+            stages_used.append(f"evidence_pack:{pack.pack_id[:8]}")
+            result.processing_metadata.stages_used = list(stages_used)
+    except Exception as e:
+        logger.warning("t3_evidence_pack_failed", error=str(e)[:200], trace_id=trace_id)
+
     return result
 
 

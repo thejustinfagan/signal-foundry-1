@@ -269,6 +269,25 @@ async def run_skill(
             cost_usd=cost_metadata.get("cost_usd", 0),
         )
 
+        # Foundry Phase 1: optional dual-write evidence pack (best-effort)
+        try:
+            from src.foundry.packs import write_task1_pack
+
+            await write_task1_pack(
+                trace_id=trace_id,
+                skill_name=skill_name,
+                repo_url=request.repo_url,
+                branch=branch,
+                commit_sha=commit_sha[:12],
+                dry_run=request.dry_run,
+                result_data=result_data,
+                cost_usd=float(cost_metadata.get("cost_usd", 0) or 0),
+                latency_ms=float(elapsed),
+                model_id=request.model.model_id if request.model else "",
+            )
+        except Exception as pack_err:
+            logger.warning("t1_evidence_pack_failed", error=str(pack_err)[:160], trace_id=trace_id)
+
         return ExecutionResult(
             status=ExecutionStatus.SUCCESS,
             task=TaskType.CICD_SKILLS,

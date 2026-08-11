@@ -47,20 +47,30 @@ def _load_prompt(filename: str, fallback: str = "") -> str:
         return fallback
 
 
-def _load_versioned_prompt(stem: str) -> str:
-    """Load latest prompt version (v3 → v2 → v1 fallback chain)."""
-    for version in ("v3", "v2", "v1"):
+def _load_versioned_prompt(stem: str, versions: tuple[str, ...] | None = None) -> str:
+    """Load latest prompt version from a fallback chain.
+
+    Default chain prefers newest known files first (v4 → v3 → v2 → v1).
+    Returns the first non-empty file contents, or empty string if none exist.
+    """
+    chain = versions or ("v4", "v3", "v2", "v1")
+    for version in chain:
         text = _load_prompt(f"{version}_{stem}.txt")
         if text:
             return text
     return ""
 
 
+def load_boundary_refine_prompt() -> str:
+    """Load boundary_refine prompt preferring v4 when present (testable helper)."""
+    return _load_versioned_prompt("boundary_refine", versions=("v4", "v3", "v2", "v1"))
+
+
 # v4 boundary-refine prompt adds edge-case hardening: combined items ("ITEMS 1 AND 2"),
 # SPAC/blank-check N/A detection, early EDGAR ASCII format, going-concern false-positive
 # prevention, and confidence calibration guide.
 # Falls back v3 → v2 → v1 if a version is missing.
-BOUNDARY_REFINE_PROMPT = _load_versioned_prompt("boundary_refine")
+BOUNDARY_REFINE_PROMPT = load_boundary_refine_prompt()
 MISSING_ITEM_PROMPT = _load_prompt("v2_missing_item_detect.txt")
 # v5 anchor-aware gap-fill: single LLM call with all known anchors + all
 # missing items + gap excerpts. Designed for Citi/Intel-style filings
