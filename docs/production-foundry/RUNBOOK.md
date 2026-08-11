@@ -1,7 +1,7 @@
 # Production Foundry Runbook
 
 **Audience:** operators running API + worker on a single node  
-**Branch/stack:** Phase 1 spine + Phase 2 workers/gates  
+**Branch/stack:** Phase 1 spine + Phase 2 workers/gates + Phase 3 improve controller  
 
 ---
 
@@ -11,6 +11,7 @@
 |---------|-------|------|
 | **API** | `uvicorn src.main:app --host 0.0.0.0 --port 8080` | Sync T1/T2/T3 HTTP, job create/status, webhooks, `/ready` |
 | **Worker** | `python -m src.worker` | Claim pending jobs → triage → engines → packs → gates → outbox |
+| **Improve** | `python -m src.foundry.cli improve run-nightly` | Offline smoke reports, calibration, inbox status (cron/GHA) |
 
 The API **does not require** a worker. Without a worker:
 
@@ -91,6 +92,31 @@ HTTP:
 - `GET /api/v1/foundry/jobs/{id}`  
 - `POST /api/v1/foundry/jobs/{id}/retry`  
 - `GET /api/v1/foundry/packs/{pack_id}`  
+
+---
+
+## 4b. Improvement controller (Phase 3)
+
+```bash
+# Offline nightly smoke (no LLM keys) — writes unified reports + inbox status
+python -m src.foundry.cli improve run-nightly --mode smoke
+
+python -m src.foundry.cli improve status
+python -m src.foundry.cli improve list-inbox
+python -m src.foundry.cli improve calibrate --task task3_sec
+
+# HITL prompt promotion (auto-promote is OFF)
+python -m src.foundry.cli improve promote \
+  --task task3_sec --stem boundary_refine \
+  --from-version v3 --to-version v4 \
+  --active-report path/to/active.json \
+  --candidate-report path/to/candidate.json \
+  --confirmed-by you@example.com --confirm
+```
+
+- Failures propose cases under `evals/_inbox/` only — **never** auto-mutate golden sets.  
+- GHA: `.github/workflows/nightly-evals.yml`  
+- Details: `docs/production-foundry/PHASE3_STATUS.md`, `prompts/REGISTRY.md`
 
 ---
 
