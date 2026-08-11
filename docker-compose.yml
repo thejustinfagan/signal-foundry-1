@@ -1,7 +1,9 @@
 # Optional local stack: API + worker sharing SQLite volume.
+# Optional Redis for multi-worker bus/cache/rate-limit.
 # Sync task APIs work with only `api` (degraded mode without worker).
 #
 #   docker compose up --build
+#   docker compose --profile redis up --build
 #   docker compose run --rm worker python -m src.foundry.cli worker once
 
 services:
@@ -14,7 +16,10 @@ services:
       EVIDENCE_PACK_DIR: ./data/packs
       FOUNDRY_PUBLISH_DIR: ./data/published
       FOUNDRY_JOBS: "1"
-      FOUNDRY_BUS: memory
+      FOUNDRY_BUS: ${FOUNDRY_BUS:-memory}
+      FOUNDRY_REDIS_URL: ${FOUNDRY_REDIS_URL:-}
+      FOUNDRY_API_KEYS: ${FOUNDRY_API_KEYS:-}
+      FOUNDRY_WATCHLIST_PATH: config/sec_watchlist.json
       LOG_LEVEL: INFO
     volumes:
       - foundry-data:/app/data
@@ -32,7 +37,8 @@ services:
       EVIDENCE_PACK_DIR: ./data/packs
       FOUNDRY_PUBLISH_DIR: ./data/published
       FOUNDRY_JOBS: "1"
-      FOUNDRY_BUS: memory
+      FOUNDRY_BUS: ${FOUNDRY_BUS:-memory}
+      FOUNDRY_REDIS_URL: ${FOUNDRY_REDIS_URL:-}
       FOUNDRY_WORKER_POLL_INTERVAL: "1.0"
       LOG_LEVEL: INFO
     volumes:
@@ -41,5 +47,14 @@ services:
     depends_on:
       - api
 
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - foundry-redis:/data
+
 volumes:
   foundry-data:
+  foundry-redis:

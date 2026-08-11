@@ -257,6 +257,85 @@ async def list_inbox_api() -> list[dict[str, Any]]:
     return await list_inbox_cases()
 
 
+@router.get("/dashboard", tags=["Foundry"])
+async def foundry_dashboard_json() -> dict[str, Any]:
+    """JSON ops dashboard payload."""
+    from src.foundry.dashboard import build_dashboard_payload
+
+    return await build_dashboard_payload()
+
+
+@router.post("/webhooks/alert", tags=["Foundry"])
+async def alert_webhook(request: Request) -> JSONResponse:
+    """Generic alert JSON intake → triage → pending job."""
+    from src.config import get_settings
+    from src.foundry.bus import get_event_bus
+    from src.foundry.intake.alert_webhook import AlertWebhookIntake
+    from src.foundry.jobs import create_job
+    from src.foundry.triage import TriageAction, triage_event
+
+    settings = get_settings()
+    body = await request.body()
+    headers = {k: v for k, v in request.headers.items()}
+    secret = getattr(settings, "foundry_alert_webhook_secret", "") or ""
+    intake = AlertWebhookIntake(webhook_secret=secret)
+    result = await intake.adapt(
+        body,
+        headers=headers,
+        trace_id=getattr(request.state, "trace_id", "") or "",
+    )
+    if not result.accepted:
+        return JSONResponse(
+            status_code=result.status_code or 401,
+            content={"ok": False, "error": result.error},
+        )
+
+    created_jobs: list[str] = []
+    dropped = 0
+    for event in result.events:
+        decision = triage_event(event)
+        if decision.action == TriageAction.DROP or not decision.should_process:
+            dropped += 1
+            continue
+        payload = dict(event.payload or {})
+        task = decision.task or str(payload.pop("task", "") or "task1_cicd")
+        pipeline_version = decision.pipeline_version or str(
+            payload.pop("pipeline_version", "default")
+        )
+        payload.pop("_alert", None)
+        if not settings.foundry_enable_jobs:
+            continue
+        record, created = await create_job(
+            task=task,
+            input_payload=payload,
+            pipeline_version=pipeline_version,
+            trace_id=event.trace_id or getattr(request.state, "trace_id", "") or "",
+            status="pending",
+        )
+        created_jobs.append(record.job_id)
+        if created:
+            try:
+                bus = get_event_bus()
+                await bus.publish(
+                    settings.foundry_topic,
+                    {"job_id": record.job_id, "task": task, "source": "alert_webhook"},
+                )
+            except Exception as e:
+                logger.warning("bus_publish_alert_failed", error=str(e)[:120])
+
+    return JSONResponse(
+        content={"ok": True, "jobs": created_jobs, "dropped": dropped, "meta": result.meta}
+    )
+
+
+@router.post("/intake/sec-watchlist/poll", tags=["Foundry"])
+async def poll_sec_watchlist(limit_per_cik: int = 1) -> dict[str, Any]:
+    """On-demand SEC watchlist poll → enqueue task3 jobs."""
+    from src.foundry.intake.sec_watchlist import enqueue_watchlist_jobs
+
+    return await enqueue_watchlist_jobs(limit_per_cik=limit_per_cik)
+
+
 @router.post("/webhooks/github", tags=["Foundry"])
 async def github_webhook(request: Request) -> JSONResponse:
     """GitHub webhook intake with HMAC signature verification.

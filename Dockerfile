@@ -15,14 +15,18 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install Playwright browsers
-RUN playwright install chromium
+# Install Playwright browsers (as root before dropping privileges)
+RUN playwright install chromium && playwright install-deps chromium || true
 
 # Copy application code
 COPY . .
 
 # Data dirs for SQLite + evidence packs + published artifacts
-RUN mkdir -p /app/data/packs /app/data/published
+RUN mkdir -p /app/data/packs /app/data/published \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin foundry \
+    && chown -R foundry:foundry /app/data
+
+USER foundry
 
 # Expose port
 EXPOSE 8080

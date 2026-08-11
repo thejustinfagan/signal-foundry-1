@@ -227,6 +227,22 @@ async def _cmd_improve_calibrate(args: argparse.Namespace) -> int:
         await close_db()
 
 
+async def _cmd_intake_watchlist(args: argparse.Namespace) -> int:
+    from src.foundry.db import close_db, ensure_db_ready
+    from src.foundry.intake.sec_watchlist import enqueue_watchlist_jobs
+
+    await ensure_db_ready()
+    try:
+        result = await enqueue_watchlist_jobs(
+            watchlist_path=args.path,
+            limit_per_cik=args.limit_per_cik,
+        )
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    finally:
+        await close_db()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="foundry",
@@ -311,6 +327,14 @@ def build_parser() -> argparse.ArgumentParser:
     cal.add_argument("--task", default=None)
     cal.add_argument("--threshold", type=float, default=0.55)
     cal.set_defaults(func=lambda a: _run(_cmd_improve_calibrate(a)))
+
+    # intake (Phase 4)
+    intake_p = sub.add_parser("intake", help="Intake adapters (watchlist poll)")
+    intake_sub = intake_p.add_subparsers(dest="intake_cmd", required=True)
+    wl = intake_sub.add_parser("sec-watchlist", help="Poll SEC watchlist → jobs")
+    wl.add_argument("--limit-per-cik", type=int, default=1)
+    wl.add_argument("--path", default=None, help="Override FOUNDRY_WATCHLIST_PATH")
+    wl.set_defaults(func=lambda a: _run(_cmd_intake_watchlist(a)))
 
     return parser
 

@@ -1,0 +1,7 @@
+{
+  "watchlist": [
+    {"cik": "0001318605", "ticker": "TSLA", "label": "Tesla"},
+    {"cik": "0000320193", "ticker": "AAPL", "label": "Apple"},
+    {"cik": "0000789019", "ticker": "MSFT", "label": "Microsoft"}
+  ]
+}
