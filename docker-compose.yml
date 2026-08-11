@@ -1,0 +1,45 @@
+# Optional local stack: API + worker sharing SQLite volume.
+# Sync task APIs work with only `api` (degraded mode without worker).
+#
+#   docker compose up --build
+#   docker compose run --rm worker python -m src.foundry.cli worker once
+
+services:
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:///./data/foundry.db
+      EVIDENCE_PACK_DIR: ./data/packs
+      FOUNDRY_PUBLISH_DIR: ./data/published
+      FOUNDRY_JOBS: "1"
+      FOUNDRY_BUS: memory
+      LOG_LEVEL: INFO
+    volumes:
+      - foundry-data:/app/data
+    command: ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8080/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  worker:
+    build: .
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:///./data/foundry.db
+      EVIDENCE_PACK_DIR: ./data/packs
+      FOUNDRY_PUBLISH_DIR: ./data/published
+      FOUNDRY_JOBS: "1"
+      FOUNDRY_BUS: memory
+      FOUNDRY_WORKER_POLL_INTERVAL: "1.0"
+      LOG_LEVEL: INFO
+    volumes:
+      - foundry-data:/app/data
+    command: ["python", "-m", "src.worker"]
+    depends_on:
+      - api
+
+volumes:
+  foundry-data:

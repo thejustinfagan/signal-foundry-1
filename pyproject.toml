@@ -9,6 +9,9 @@ authors = [
     {name = "tychen5"},
 ]
 
+[project.scripts]
+foundry = "src.foundry.cli:main"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

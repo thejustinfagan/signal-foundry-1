@@ -77,11 +77,17 @@ async def lifespan(app: FastAPI):
         from src.foundry.db import close_db, init_db
 
         await init_db(settings.database_url)
+        # Ensure publish dir exists (worker/API share; API does not require worker)
+        try:
+            os.makedirs(getattr(settings, "foundry_publish_dir", "./data/published") or "./data/published", exist_ok=True)
+        except Exception:
+            pass
         logger.info(
             "foundry_spine_ready",
             database_url=settings.database_url.split("://")[0] + "://…",
             evidence_pack_dir=settings.evidence_pack_dir,
             foundry_enable_jobs=settings.foundry_enable_jobs,
+            foundry_bus=getattr(settings, "foundry_bus", "memory"),
         )
     except Exception as e:
         logger.warning("foundry_spine_init_failed", error=str(e)[:200])

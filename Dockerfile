@@ -21,12 +21,18 @@ RUN playwright install chromium
 # Copy application code
 COPY . .
 
+# Data dirs for SQLite + evidence packs + published artifacts
+RUN mkdir -p /app/data/packs /app/data/published
+
 # Expose port
 EXPOSE 8080
 
-# Health check
+# Health check (API process only)
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD python -c "import httpx; httpx.get('http://localhost:8080/health')" || exit 1
 
-# Run
+# Default: API process. Worker is a separate process/container:
+#   docker run ... python -m src.worker
+#   or:        python -m src.foundry.cli worker once
+# See docker-compose.yml and docs/production-foundry/RUNBOOK.md
 CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8080"]

@@ -168,6 +168,65 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("foundry_enable_jobs", "FOUNDRY_JOBS", "foundry_jobs"),
     )
 
+    # Foundry Phase 2 — bus, worker, publish, webhooks
+    foundry_bus: str = Field(
+        default="memory",
+        description="Event bus backend: memory (default) | redis",
+        validation_alias=AliasChoices("foundry_bus", "FOUNDRY_BUS"),
+    )
+    foundry_redis_url: str = Field(
+        default="",
+        description="Redis URL for FOUNDRY_BUS=redis (optional; Phase 4 production)",
+        validation_alias=AliasChoices("foundry_redis_url", "FOUNDRY_REDIS_URL"),
+    )
+    foundry_worker_poll_interval: float = Field(
+        default=1.0,
+        description="Worker idle poll interval in seconds",
+        validation_alias=AliasChoices("foundry_worker_poll_interval", "FOUNDRY_WORKER_POLL_INTERVAL"),
+    )
+    foundry_github_webhook_secret: str = Field(
+        default="",
+        description="GitHub webhook HMAC secret (X-Hub-Signature-256). Empty rejects signed-only mode when enforced.",
+        validation_alias=AliasChoices(
+            "foundry_github_webhook_secret",
+            "FOUNDRY_GITHUB_WEBHOOK_SECRET",
+            "GITHUB_WEBHOOK_SECRET",
+        ),
+    )
+    foundry_webhook_url: str = Field(
+        default="",
+        description="Default outbound publish webhook URL for outbox channel=webhook",
+        validation_alias=AliasChoices("foundry_webhook_url", "FOUNDRY_WEBHOOK_URL"),
+    )
+    foundry_webhook_secret: str = Field(
+        default="",
+        description="HMAC secret for outbound Foundry webhooks (X-Foundry-Signature)",
+        validation_alias=AliasChoices("foundry_webhook_secret", "FOUNDRY_WEBHOOK_SECRET"),
+    )
+    foundry_publish_dir: str = Field(
+        default="./data/published",
+        description="Filesystem publish directory for gated artifacts",
+        validation_alias=AliasChoices("foundry_publish_dir", "FOUNDRY_PUBLISH_DIR"),
+    )
+    foundry_outbox_max_attempts: int = Field(
+        default=3,
+        description="Max outbox delivery attempts before dead-letter",
+        validation_alias=AliasChoices("foundry_outbox_max_attempts", "FOUNDRY_OUTBOX_MAX_ATTEMPTS"),
+    )
+    foundry_block_unverified_task2: bool = Field(
+        default=True,
+        description="Gate: block publish when Task 2 status is unverified",
+        validation_alias=AliasChoices(
+            "foundry_block_unverified_task2",
+            "FOUNDRY_BLOCK_UNVERIFIED_TASK2",
+        ),
+    )
+    foundry_topic: str = Field(
+        default="foundry.jobs",
+        description="Default bus topic for job events",
+        validation_alias=AliasChoices("foundry_topic", "FOUNDRY_TOPIC"),
+    )
+
     # Zeabur deployment metadata (optional, surfaced in /health for ops visibility)
     zeabur_domain: str = Field(default="", description="Public Zeabur domain")
     zeabur_server_ip: str = Field(default="", description="Zeabur dedicated server IP")

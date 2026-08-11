@@ -131,6 +131,30 @@ class CircuitBreaker:
         return self.state != "open"
 
 
+# Module-level breaker registry (LLM / GitHub / SEC) — shared across tasks
+_BREAKER_REGISTRY: dict[str, CircuitBreaker] = {}
+
+
+def get_circuit_breaker(
+    name: str,
+    *,
+    failure_threshold: int = 5,
+    cooldown_seconds: float = 60.0,
+) -> CircuitBreaker:
+    """Return a named process-global circuit breaker (create if missing)."""
+    if name not in _BREAKER_REGISTRY:
+        _BREAKER_REGISTRY[name] = CircuitBreaker(
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+        )
+    return _BREAKER_REGISTRY[name]
+
+
+def reset_circuit_breakers() -> None:
+    """Clear the registry (tests only)."""
+    _BREAKER_REGISTRY.clear()
+
+
 async def execute_with_harness(
     func: Callable,
     *args: Any,

@@ -110,6 +110,26 @@ def get_llm(
     if model_name is None:
         model_name = settings.default_model
 
+    # Shared harness breaker — fail fast when a provider is OPEN
+    try:
+        from src.shared.harness import HarnessError, get_circuit_breaker
+
+        effective_provider_hint_early = provider_hint or _provider_hint_ctx.get()
+        try:
+            _early_info = settings.get_model_info(model_name, provider_hint=effective_provider_hint_early)
+            _breaker_name = f"llm:{_early_info['provider'].value}"
+        except Exception:
+            _breaker_name = "llm:unknown"
+        breaker = get_circuit_breaker(_breaker_name)
+        if not breaker.allow_request():
+            raise HarnessError(
+                f"Circuit breaker open for {_breaker_name} — LLM temporarily unavailable",
+                failure_type="circuit_open",
+                recoverable=True,
+            )
+    except ImportError:
+        breaker = None  # type: ignore[assignment]
+
     effective_provider_hint = provider_hint or _provider_hint_ctx.get()
     model_info = settings.get_model_info(model_name, provider_hint=effective_provider_hint)
     provider = model_info["provider"]
