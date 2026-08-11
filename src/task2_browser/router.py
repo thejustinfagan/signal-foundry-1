@@ -321,10 +321,41 @@ async def stream_browser_task(request: BrowserTaskRequest):
 
 @router.get("/status/{trace_id}")
 async def get_task_status(trace_id: str):
-    """Get the status of a browser task by trace ID."""
-    # Future: implement async task queue with status tracking
+    """Get the status of a browser task by trace ID.
+
+    When foundry jobs are enabled and a job exists for this trace, return
+    real status from the job store. Otherwise return the legacy stub.
+    """
+    try:
+        from src.config import get_settings
+
+        settings = get_settings()
+        if settings.foundry_enable_jobs:
+            from src.foundry.jobs import get_job_by_trace
+
+            job = await get_job_by_trace(trace_id)
+            if job is not None:
+                return {
+                    "trace_id": trace_id,
+                    "status": job.status.value if hasattr(job.status, "value") else str(job.status),
+                    "job_id": job.job_id,
+                    "task": job.task,
+                    "cost_usd": job.cost_usd,
+                    "latency_ms": job.latency_ms,
+                    "failure_type": job.failure_type,
+                    "failure_modes": job.failure_modes,
+                    "result_summary": job.result_summary,
+                    "pack_id": job.pack_id,
+                    "message": "status from foundry job store",
+                }
+    except Exception as e:
+        logger.warning("browser_status_job_lookup_failed", error=str(e)[:160], trace_id=trace_id)
+
     return {
         "trace_id": trace_id,
-        "status": "completed",
-        "message": "Real-time status tracking will be available in the async task queue implementation",
+        "status": "unknown",
+        "message": (
+            "No durable job found for this trace_id. "
+            "Task 2 sync path does not persist status unless a foundry job is dual-written."
+        ),
     }

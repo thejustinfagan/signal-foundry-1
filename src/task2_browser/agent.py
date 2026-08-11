@@ -22,7 +22,7 @@ from typing import Optional
 
 from playwright.async_api import async_playwright
 
-from src.shared.cost_tracker import get_cost_tracker
+from src.shared.cost_tracker import BudgetExceededError, get_cost_tracker
 from src.shared.logger import generate_trace_id, get_logger
 from src.shared.tracing import attach_metadata, traced
 from src.task2_browser.executor import dismiss_popups, execute_action
@@ -437,12 +437,33 @@ class BrowserAgent:
                     ],
                 )
 
+                # Budget check after initial plan LLM call
+                budget_stop = False
+                try:
+                    from src.foundry.budgets import check_budget
+
+                    check_budget(trace_id, task="task2_browser", tracker=cost_tracker)
+                except BudgetExceededError as be:
+                    logger.warning(
+                        "budget_cap_after_plan",
+                        cost=round(be.cost_so_far, 6),
+                        cap=be.cap_usd,
+                        trace_id=trace_id,
+                    )
+                    result.status = "partial"
+                    result.failure_modes.append("budget_cap")
+                    result.final_answer = (
+                        f"Stopped after plan: budget cap exceeded "
+                        f"(${be.cost_so_far:.4f} > ${be.cap_usd:.4f})."
+                    )
+                    budget_stop = True
+
                 # Phase 2: Execute plan steps + reactive loop
                 completed_step_descriptions: list[str] = []
 
                 # Execute planned steps first
                 for planned_action in plan.steps:
-                    if result.total_steps >= max_steps:
+                    if budget_stop or result.total_steps >= max_steps:
                         break
 
                     await self._emit(
@@ -497,123 +518,166 @@ class BrowserAgent:
                     completed_step_descriptions.append(action_desc)
 
                 # Phase 3: Reactive loop — keep acting until task is done
-                for _ in range(max_steps - result.total_steps):
-                    # Observe current state
-                    current_state = await observe(page, self.screenshot_dir)
+                # Skip when already stopped for budget (preserves budget_cap answer).
+                if not budget_stop:
+                    for _ in range(max_steps - result.total_steps):
+                        # Hard budget cap before each LLM iteration
+                        try:
+                            from src.foundry.budgets import check_budget
 
-                    # Capture screenshot for multi-modal verification (opt-in).
-                    # Only fires for vision-capable models — capture is cheap
-                    # but the LLM cost is what we're guarding against.
-                    screenshot_b64 = None
-                    if _vision_is_active:
-                        # Use a capped full-page capture when the task is
-                        # explicitly visual or when AOM text is sparse. This
-                        # helps charts/maps/image-heavy pages without sending
-                        # huge screenshots on normal text pages.
-                        visual_terms = ("chart", "graph", "map", "image", "canvas", "screenshot", "color")
-                        wants_visual_context = any(term in task_description.lower() for term in visual_terms)
-                        sparse_aom = len((current_state.visible_text_summary or "").strip()) < 400
-                        step_no = result.total_steps + 1
-                        screenshot_b64 = await capture_vision_snapshot(
-                            page,
-                            f"step {step_no} {'full page' if wants_visual_context or sparse_aom else 'viewport'}",
-                            full_page=wants_visual_context or sparse_aom,
+                            check_budget(trace_id, task="task2_browser", tracker=cost_tracker)
+                        except BudgetExceededError as be:
+                            logger.warning(
+                                "budget_cap_mid_loop",
+                                cost=round(be.cost_so_far, 6),
+                                cap=be.cap_usd,
+                                trace_id=trace_id,
+                            )
+                            result.status = "partial"
+                            result.failure_modes.append("budget_cap")
+                            result.final_answer = (
+                                f"Stopped mid-run: budget cap exceeded "
+                                f"(${be.cost_so_far:.4f} > ${be.cap_usd:.4f}). "
+                                f"Completed {result.total_steps} steps."
+                            )
+                            break
+
+                        # Observe current state
+                        current_state = await observe(page, self.screenshot_dir)
+
+                        # Capture screenshot for multi-modal verification (opt-in).
+                        # Only fires for vision-capable models — capture is cheap
+                        # but the LLM cost is what we're guarding against.
+                        screenshot_b64 = None
+                        if _vision_is_active:
+                            # Use a capped full-page capture when the task is
+                            # explicitly visual or when AOM text is sparse. This
+                            # helps charts/maps/image-heavy pages without sending
+                            # huge screenshots on normal text pages.
+                            visual_terms = (
+                                "chart",
+                                "graph",
+                                "map",
+                                "image",
+                                "canvas",
+                                "screenshot",
+                                "color",
+                            )
+                            wants_visual_context = any(
+                                term in task_description.lower() for term in visual_terms
+                            )
+                            sparse_aom = len((current_state.visible_text_summary or "").strip()) < 400
+                            step_no = result.total_steps + 1
+                            screenshot_b64 = await capture_vision_snapshot(
+                                page,
+                                f"step {step_no} {'full page' if wants_visual_context or sparse_aom else 'viewport'}",
+                                full_page=wants_visual_context or sparse_aom,
+                            )
+
+                        # Check if task is complete — pass the FULL vision history
+                        # so the verifier can confirm action effects (modal
+                        # dismissed, search completed, error toast appeared)
+                        is_complete, answer, confidence = await verify_with_llm(
+                            task_description=task_description,
+                            page_state=current_state,
+                            completed_steps=completed_step_descriptions,
+                            model_name=self.model_name,
+                            user_api_key=self.user_api_key,
+                            trace_id=trace_id,
+                            screenshot_b64=screenshot_b64,
+                            screenshot_history=vision_history if len(vision_history) > 1 else None,
                         )
+                        result.llm_calls += 1
 
-                    # Check if task is complete — pass the FULL vision history
-                    # so the verifier can confirm action effects (modal
-                    # dismissed, search completed, error toast appeared)
-                    is_complete, answer, confidence = await verify_with_llm(
-                        task_description=task_description,
-                        page_state=current_state,
-                        completed_steps=completed_step_descriptions,
-                        model_name=self.model_name,
-                        user_api_key=self.user_api_key,
-                        trace_id=trace_id,
-                        screenshot_b64=screenshot_b64,
-                        screenshot_history=vision_history if len(vision_history) > 1 else None,
-                    )
-                    result.llm_calls += 1
+                        if is_complete and confidence > 0.6:
+                            result.final_answer = _clean_final_answer(answer)
+                            result.status = "success"
+                            break
 
-                    if is_complete and confidence > 0.6:
-                        result.final_answer = _clean_final_answer(answer)
-                        result.status = "success"
-                        break
+                        # Decide next action — also pass screenshot history so
+                        # the actor can detect loops (clicked button → no change)
+                        # and choose a different strategy
+                        next_action = await decide_next_action(
+                            task_description=task_description,
+                            page_state=current_state,
+                            completed_steps=completed_step_descriptions,
+                            model_name=self.model_name,
+                            user_api_key=self.user_api_key,
+                            trace_id=trace_id,
+                            screenshot_b64=screenshot_b64,
+                            screenshot_history=vision_history if len(vision_history) > 1 else None,
+                        )
+                        result.llm_calls += 1
 
-                    # Decide next action — also pass screenshot history so
-                    # the actor can detect loops (clicked button → no change)
-                    # and choose a different strategy
-                    next_action = await decide_next_action(
-                        task_description=task_description,
-                        page_state=current_state,
-                        completed_steps=completed_step_descriptions,
-                        model_name=self.model_name,
-                        user_api_key=self.user_api_key,
-                        trace_id=trace_id,
-                        screenshot_b64=screenshot_b64,
-                        screenshot_history=vision_history if len(vision_history) > 1 else None,
-                    )
-                    result.llm_calls += 1
+                        if next_action.action_type == ActionType.DONE:
+                            result.final_answer = _clean_final_answer(
+                                next_action.value or next_action.reasoning
+                            )
+                            result.status = "success"
+                            break
 
-                    if next_action.action_type == ActionType.DONE:
-                        result.final_answer = _clean_final_answer(next_action.value or next_action.reasoning)
-                        result.status = "success"
-                        break
-
-                    # Execute the action
-                    step_result = await self._execute_step(
-                        page=page,
-                        action=next_action,
-                        step_number=result.total_steps + 1,
-                        trace_id=trace_id,
-                    )
-                    result.steps.append(step_result)
-                    result.total_steps += 1
-
-                    if step_result.healer_activated:
-                        result.healer_activations += 1
-                        result.self_corrections += 1
-
-                    if step_result.after_state and step_result.after_state.screenshot_path:
-                        result.screenshots.append(step_result.after_state.screenshot_path)
-
-                    action_desc = f"{step_result.action.action_type.value}: {step_result.action.target_description}"
-                    if step_result.error:
-                        action_desc += f" [FAILED: {step_result.error[:50]}]"
-                    if step_result.extracted_data:
-                        # Prepend the extracted text snippet to the next
-                        # step's context so the LLM doesn't keep scrolling
-                        # blindly looking for the answer it now has.
-                        action_desc += f" [EXTRACTED: {step_result.extracted_data[:600]}]"
-                    completed_step_descriptions.append(action_desc)
-
-                    # Stuck-loop guard: if the last 3 reactive-phase actions
-                    # are identical AND none of them changed the URL, the
-                    # planner is in a tight loop (typical pattern: clicking a
-                    # broken button repeatedly, or filling a field that
-                    # resets). Break out as `partial` rather than burn
-                    # through max_steps repeating the same mistake.
-                    if _detect_stuck_loop(completed_step_descriptions, result.steps):
-                        logger.warning(
-                            "stuck_loop_detected",
-                            repeated_action=completed_step_descriptions[-1][:120],
+                        # Execute the action
+                        step_result = await self._execute_step(
+                            page=page,
+                            action=next_action,
+                            step_number=result.total_steps + 1,
                             trace_id=trace_id,
                         )
-                        result.failure_modes.append("stuck_loop")
-                        result.status = "partial"
-                        last_url = result.steps[-1].after_state.url if result.steps[-1].after_state else ""
-                        result.final_answer = (
-                            f"Stuck repeating the same action 3x without "
-                            f"page change: {completed_step_descriptions[-1][:200]}. "
-                            f"Last URL: {last_url}"
-                        )
-                        break
+                        result.steps.append(step_result)
+                        result.total_steps += 1
 
-                else:
-                    # Reached max steps without completion
-                    result.status = "partial"
-                    current_state = await observe(page, self.screenshot_dir)
-                    result.final_answer = f"Reached max steps ({max_steps}). Last page: {current_state.url}"
+                        if step_result.healer_activated:
+                            result.healer_activations += 1
+                            result.self_corrections += 1
+
+                        if step_result.after_state and step_result.after_state.screenshot_path:
+                            result.screenshots.append(step_result.after_state.screenshot_path)
+
+                        action_desc = (
+                            f"{step_result.action.action_type.value}: "
+                            f"{step_result.action.target_description}"
+                        )
+                        if step_result.error:
+                            action_desc += f" [FAILED: {step_result.error[:50]}]"
+                        if step_result.extracted_data:
+                            # Prepend the extracted text snippet to the next
+                            # step's context so the LLM doesn't keep scrolling
+                            # blindly looking for the answer it now has.
+                            action_desc += f" [EXTRACTED: {step_result.extracted_data[:600]}]"
+                        completed_step_descriptions.append(action_desc)
+
+                        # Stuck-loop guard: if the last 3 reactive-phase actions
+                        # are identical AND none of them changed the URL, the
+                        # planner is in a tight loop (typical pattern: clicking a
+                        # broken button repeatedly, or filling a field that
+                        # resets). Break out as `partial` rather than burn
+                        # through max_steps repeating the same mistake.
+                        if _detect_stuck_loop(completed_step_descriptions, result.steps):
+                            logger.warning(
+                                "stuck_loop_detected",
+                                repeated_action=completed_step_descriptions[-1][:120],
+                                trace_id=trace_id,
+                            )
+                            result.failure_modes.append("stuck_loop")
+                            result.status = "partial"
+                            last_url = (
+                                result.steps[-1].after_state.url
+                                if result.steps[-1].after_state
+                                else ""
+                            )
+                            result.final_answer = (
+                                f"Stuck repeating the same action 3x without "
+                                f"page change: {completed_step_descriptions[-1][:200]}. "
+                                f"Last URL: {last_url}"
+                            )
+                            break
+                    else:
+                        # Reached max steps without completion
+                        result.status = "partial"
+                        current_state = await observe(page, self.screenshot_dir)
+                        result.final_answer = (
+                            f"Reached max steps ({max_steps}). Last page: {current_state.url}"
+                        )
 
             except Exception as e:
                 from src.shared.llm_errors import LLMStageError
