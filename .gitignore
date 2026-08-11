@@ -158,6 +158,9 @@ env.bak/
 venv.bak/
 notes/_briefs/
 
+# Foundry durable spine local state (SQLite + evidence packs)
+data/
+
 # Spyder project settings
 .spyderproject
 .spyproject

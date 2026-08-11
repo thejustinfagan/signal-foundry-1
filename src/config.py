@@ -10,7 +10,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
 
@@ -144,8 +144,29 @@ class Settings(BaseSettings):
     environment: str = Field(default="development", description="Environment name")
 
     # Cost Discipline
-    max_cost_per_request_usd: float = Field(default=2.0, description="Max USD cost per request")
+    # Global ceiling applied by foundry.budgets.resolve_budget_cap (clamps per-task
+    # defaults downward). Task engines still use DEFAULT_BUDGET_CAP_USD unless
+    # callers pass an explicit cap; the global cap never raises a lower task cap.
+    max_cost_per_request_usd: float = Field(default=2.0, description="Max USD cost per request (global ceiling)")
     max_tokens_per_request: int = Field(default=100000, description="Max tokens per request")
+
+    # Foundry platform spine (Phase 1)
+    database_url: str = Field(
+        default="sqlite+aiosqlite:///./data/foundry.db",
+        description="SQLAlchemy async database URL (SQLite default; Postgres later)",
+    )
+    evidence_pack_dir: str = Field(
+        default="./data/packs",
+        description="Directory for durable evidence packs (JSON)",
+    )
+    foundry_enable_jobs: bool = Field(
+        default=True,
+        description=(
+            "Enable /api/v1/foundry job APIs and job-backed /status lookups. "
+            "Task HTTP execution paths remain synchronous by default."
+        ),
+        validation_alias=AliasChoices("foundry_enable_jobs", "FOUNDRY_JOBS", "foundry_jobs"),
+    )
 
     # Zeabur deployment metadata (optional, surfaced in /health for ops visibility)
     zeabur_domain: str = Field(default="", description="Public Zeabur domain")

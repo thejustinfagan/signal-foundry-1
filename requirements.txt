@@ -51,6 +51,10 @@ semver>=3.0.2
 tenacity>=9.0.0
 asyncio-throttle>=1.0.2
 
+# --- Foundry persistence (Phase 1 durable spine) ---
+sqlalchemy>=2.0
+aiosqlite>=0.20.0
+
 # --- Testing ---
 pytest>=8.3.0
 pytest-asyncio>=0.24.0
