@@ -26,6 +26,14 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _parse_input_json(row: RunRow) -> dict[str, Any]:
+    try:
+        data = json.loads(getattr(row, "input_json", None) or "{}")
+    except json.JSONDecodeError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
 def _row_to_record(row: RunRow) -> JobRecord:
     try:
         result_summary = json.loads(row.result_json or "{}")
@@ -123,6 +131,7 @@ async def create_job(
         status=status.value if isinstance(status, JobStatus) else str(status),
         input_hash=input_hash,
         pipeline_version=pipeline_version,
+        input_json=json.dumps(input_payload or {}, default=str),
         result_json=json.dumps(result_summary or {}, default=str),
         pack_id=pack_id,
         failure_type=failure_type,
@@ -291,3 +300,127 @@ async def set_job_pack_id(job_id: str, pack_id: str) -> None:
         row.pack_id = pack_id
         row.updated_at = _utcnow()
         await session.commit()
+
+
+async def get_job_input(job_id: str) -> Optional[dict[str, Any]]:
+    """Return the stored input payload for a job (worker use)."""
+    from src.foundry.db import ensure_db_ready
+
+    await ensure_db_ready()
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(RunRow, job_id)
+        if row is None:
+            return None
+        return _parse_input_json(row)
+
+
+async def claim_next_job(
+    *,
+    worker_id: str = "worker-1",
+    tasks: Optional[list[str]] = None,
+) -> Optional[JobRecord]:
+    """Atomically claim the oldest pending job (pending → running).
+
+    SQLite-friendly: select then update in one session. Returns None if idle.
+    Skips jobs already in a terminal success state (idempotent double-exec guard
+    is also applied at worker level via input_hash uniqueness).
+    """
+    from src.foundry.db import ensure_db_ready
+
+    await ensure_db_ready()
+    factory = get_session_factory()
+    async with factory() as session:
+        q = (
+            select(RunRow)
+            .where(RunRow.status == JobStatus.PENDING.value)
+            .order_by(RunRow.created_at.asc())
+            .limit(1)
+        )
+        if tasks:
+            q = q.where(RunRow.task.in_(tasks))
+        row = await session.scalar(q)
+        if row is None:
+            return None
+        now = _utcnow()
+        row.status = JobStatus.RUNNING.value
+        row.worker_id = worker_id
+        row.claimed_at = now
+        row.updated_at = now
+        await session.commit()
+        await session.refresh(row)
+        record = _row_to_record(row)
+
+    logger.info("job_claimed", job_id=record.job_id, worker_id=worker_id, task=record.task)
+    return record
+
+
+async def list_jobs(
+    *,
+    status: Optional[str] = None,
+    task: Optional[str] = None,
+    limit: int = 50,
+) -> list[JobRecord]:
+    """List jobs newest-first (CLI / admin)."""
+    from src.foundry.db import ensure_db_ready
+
+    await ensure_db_ready()
+    factory = get_session_factory()
+    async with factory() as session:
+        q = select(RunRow).order_by(RunRow.created_at.desc()).limit(max(1, min(limit, 500)))
+        if status:
+            q = q.where(RunRow.status == status)
+        if task:
+            q = q.where(RunRow.task == task)
+        rows = (await session.scalars(q)).all()
+        return [_row_to_record(r) for r in rows]
+
+
+async def retry_job(job_id: str) -> Optional[JobRecord]:
+    """Reset a failed/cancelled/partial job back to pending for re-execution.
+
+    Does not clear input_hash uniqueness — same job_id is reused.
+    Successful jobs are not retried (return as-is).
+    """
+    from src.foundry.db import ensure_db_ready
+
+    await ensure_db_ready()
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(RunRow, job_id)
+        if row is None:
+            return None
+        if row.status == JobStatus.SUCCESS.value:
+            return _row_to_record(row)
+        if row.status == JobStatus.RUNNING.value:
+            # Allow reclaim of stuck running jobs
+            pass
+        now = _utcnow()
+        row.status = JobStatus.PENDING.value
+        row.failure_type = None
+        row.failure_modes_json = "[]"
+        row.worker_id = None
+        row.claimed_at = None
+        row.completed_at = None
+        row.updated_at = now
+        await session.commit()
+        await session.refresh(row)
+        record = _row_to_record(row)
+
+    logger.info("job_retry_queued", job_id=job_id)
+    return record
+
+
+async def mark_job_skipped(
+    job_id: str,
+    *,
+    reason: str = "triage_drop",
+    result_summary: Optional[dict[str, Any]] = None,
+) -> Optional[JobRecord]:
+    """Mark a job cancelled/skipped without engine execution."""
+    return await complete_job(
+        job_id,
+        status=JobStatus.CANCELLED,
+        result_summary=result_summary or {"skipped": True, "reason": reason},
+        failure_modes=[reason],
+    )

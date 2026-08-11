@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -81,12 +81,40 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
+def _sqlite_add_missing_columns(sync_conn: Any) -> None:
+    """Best-effort ALTER for new Phase 2 columns on existing SQLite DBs."""
+    try:
+        rows = sync_conn.exec_driver_sql("PRAGMA table_info(runs)").fetchall()
+    except Exception:
+        return
+    if not rows:
+        return
+    existing = {r[1] for r in rows}  # column name
+    alters = []
+    if "input_json" not in existing:
+        alters.append("ALTER TABLE runs ADD COLUMN input_json TEXT DEFAULT '{}'")
+    if "worker_id" not in existing:
+        alters.append("ALTER TABLE runs ADD COLUMN worker_id VARCHAR(64)")
+    if "claimed_at" not in existing:
+        alters.append("ALTER TABLE runs ADD COLUMN claimed_at DATETIME")
+    for sql in alters:
+        try:
+            sync_conn.exec_driver_sql(sql)
+            logger.info("foundry_db_migrated", sql=sql[:80])
+        except Exception as e:
+            logger.warning("foundry_db_migrate_skip", sql=sql[:60], error=str(e)[:120])
+
+
 async def init_db(database_url: Optional[str] = None) -> None:
-    """Create all tables if they do not exist."""
+    """Create all tables if they do not exist; migrate SQLite columns when needed."""
     global _tables_ready
     engine = get_engine(database_url)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Phase 2 column migrations (SQLite only; create_all does not ALTER)
+        url = str(engine.url)
+        if "sqlite" in url:
+            await conn.run_sync(_sqlite_add_missing_columns)
     _tables_ready = True
     logger.info("foundry_db_tables_ready")
 

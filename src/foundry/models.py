@@ -1,7 +1,7 @@
 """
-SQLAlchemy ORM models for Foundry Phase 1 persistence.
+SQLAlchemy ORM models for Foundry persistence.
 
-Tables: runs, events, packs, cost_records, prompt_versions.
+Tables: runs, events, packs, cost_records, prompt_versions, outbox.
 """
 
 from __future__ import annotations
@@ -35,12 +35,16 @@ class RunRow(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     input_hash: Mapped[str] = mapped_column(String(64), default="")
     pipeline_version: Mapped[str] = mapped_column(String(64), default="default")
+    # Worker needs the original payload to re-execute (Phase 2)
+    input_json: Mapped[str] = mapped_column(Text, default="{}")
     result_json: Mapped[str] = mapped_column(Text, default="{}")
     pack_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     failure_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     failure_modes_json: Mapped[str] = mapped_column(Text, default="[]")
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    worker_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -109,3 +113,24 @@ class PromptVersionRow(Base):
     path: Mapped[str] = mapped_column(Text, default="")
     content_hash: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class OutboxRow(Base):
+    """Transactional outbox for gated publish (webhook / filesystem)."""
+
+    __tablename__ = "outbox"
+
+    outbox_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    channel: Mapped[str] = mapped_column(String(32), default="filesystem", index=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    target: Mapped[str] = mapped_column(Text, default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
