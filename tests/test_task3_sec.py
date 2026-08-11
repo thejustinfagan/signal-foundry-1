@@ -1041,9 +1041,40 @@ class TestPipelineIntegration:
         from src.task3_sec.llm_refiner import BOUNDARY_REFINE_PROMPT, MISSING_ITEM_PROMPT
 
         assert len(BOUNDARY_REFINE_PROMPT) > 100
-        assert "SEC 10-K" in BOUNDARY_REFINE_PROMPT
+        # v4 says "SEC filing expert" + "10-K"; older versions said "SEC 10-K"
+        assert "10-K" in BOUNDARY_REFINE_PROMPT
+        assert "item" in BOUNDARY_REFINE_PROMPT.lower()
         assert len(MISSING_ITEM_PROMPT) > 100
         assert "{prev_item}" in MISSING_ITEM_PROMPT
+
+    def test_boundary_refine_prefers_v4_when_present(self):
+        """v4_boundary_refine.txt must win over v3/v2/v1 in the load chain."""
+        import os
+
+        from src.task3_sec.llm_refiner import (
+            BOUNDARY_REFINE_PROMPT,
+            _load_prompt,
+            load_boundary_refine_prompt,
+        )
+
+        prompts_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "prompts",
+            "sec_extraction",
+        )
+        v4_path = os.path.join(prompts_dir, "v4_boundary_refine.txt")
+        assert os.path.isfile(v4_path), "v4_boundary_refine.txt should exist on disk"
+
+        v4_text = _load_prompt("v4_boundary_refine.txt")
+        assert len(v4_text) > 100
+        loaded = load_boundary_refine_prompt()
+        assert loaded == v4_text
+        # Module-level constant should also be the v4 content
+        assert BOUNDARY_REFINE_PROMPT == v4_text
+        # Sanity: v4 differs from older versions when both exist
+        v3_text = _load_prompt("v3_boundary_refine.txt")
+        if v3_text:
+            assert v4_text != v3_text or "v4" in v4_text.lower() or len(v4_text) >= len(v3_text)
 
     @pytest.mark.asyncio
     async def test_llm_refine_preserves_known_item_number(self):

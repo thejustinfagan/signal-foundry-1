@@ -56,6 +56,76 @@ class TestHealthAndSystem:
         assert response.status_code == 200
         assert "Signal-Foundry" in response.text
 
+    async def test_ready_endpoint(self, client, tmp_path, monkeypatch):
+        """Readiness probe returns structured JSON (200 when deps OK)."""
+        import src.config as config_mod
+        from src.config import Settings
+        from src.foundry.db import close_db, ensure_db_ready, reset_db_state
+
+        db = tmp_path / "ready.db"
+        packs = tmp_path / "packs"
+        packs.mkdir()
+        url = f"sqlite+aiosqlite:///{db}"
+        await close_db()
+        reset_db_state()
+        settings = Settings(
+            database_url=url,
+            evidence_pack_dir=str(packs),
+            foundry_enable_jobs=True,
+        )
+        monkeypatch.setattr(config_mod, "_settings", settings)
+        await ensure_db_ready(url)
+
+        response = await client.get("/ready")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["ready"] is True
+        assert "probes" in data
+        assert data["probes"]["database"]["ok"] is True
+        assert data["probes"]["pack_dir"]["ok"] is True
+
+
+class TestFoundryJobRoutes:
+    """Smoke tests for /api/v1/foundry job endpoints."""
+
+    async def test_job_create_and_get(self, client, tmp_path, monkeypatch):
+        import src.config as config_mod
+        from src.config import Settings
+        from src.foundry.db import close_db, ensure_db_ready, reset_db_state
+
+        db = tmp_path / "jobs.db"
+        packs = tmp_path / "packs"
+        packs.mkdir()
+        url = f"sqlite+aiosqlite:///{db}"
+        await close_db()
+        reset_db_state()
+        settings = Settings(
+            database_url=url,
+            evidence_pack_dir=str(packs),
+            foundry_enable_jobs=True,
+        )
+        monkeypatch.setattr(config_mod, "_settings", settings)
+        await ensure_db_ready(url)
+
+        create = await client.post(
+            "/api/v1/foundry/jobs",
+            json={
+                "task": "task2_browser",
+                "input": {"task_description": "demo", "target_url": "https://example.com"},
+                "pipeline_version": "browser-1",
+                "trace_id": "api-smoke-trace",
+            },
+        )
+        assert create.status_code == 200, create.text
+        job_id = create.json()["job"]["job_id"]
+
+        got = await client.get(f"/api/v1/foundry/jobs/{job_id}")
+        assert got.status_code == 200
+        assert got.json()["status"] == "pending"
+
+        missing = await client.get("/api/v1/foundry/jobs/does-not-exist")
+        assert missing.status_code == 404
+
 
 class TestTask1Routes:
     """Test CI/CD Skills API routes."""

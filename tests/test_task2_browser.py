@@ -1797,3 +1797,154 @@ class TestPerCaseExpectedOutcome:
         assert score["passed"] is False, (
             "Hallucinated email must trip must_not_contain check"
         )
+
+
+class TestTask2BudgetMidLoop:
+    """Unit tests for mid-run budget cap abort (Foundry Phase 1)."""
+
+    def test_budget_check_raises_with_mock_tracker(self):
+        """Mock tracker over cap → BudgetExceededError from foundry.budgets."""
+        from src.foundry.budgets import check_budget
+        from src.shared.cost_tracker import BudgetExceededError, CostTracker
+
+        tracker = CostTracker()
+        # gpt-5.5 rates: 0.005/1k in, 0.015/1k out → this is >> $0.50
+        tracker.record_call(
+            model="openai/gpt-5.5",
+            tokens_in=200_000,
+            tokens_out=100_000,
+            latency_ms=50,
+            task="task2_browser",
+            operation="plan",
+            trace_id="t2-budget-unit",
+        )
+        with pytest.raises(BudgetExceededError) as exc:
+            check_budget(
+                "t2-budget-unit",
+                task="task2_browser",
+                cap_usd=0.50,
+                tracker=tracker,
+                apply_global=False,
+            )
+        assert exc.value.cost_so_far > 0.50
+        assert exc.value.cap_usd == 0.50
+
+    @pytest.mark.asyncio
+    async def test_agent_stops_with_budget_cap_failure_mode(self, monkeypatch):
+        """Agent.run marks partial + budget_cap when cost exceeds mid-loop."""
+        from src.shared.cost_tracker import CostTracker
+        from src.task2_browser.agent import BrowserAgent
+        from src.task2_browser.schemas import ActionType, BrowserAction, TaskPlan
+
+        # Tracker already over the task2 default $0.50 cap after plan
+        tracker = CostTracker()
+        tracker.record_call(
+            model="openai/gpt-5.5",
+            tokens_in=200_000,
+            tokens_out=100_000,
+            latency_ms=10,
+            task="task2_browser",
+            operation="seed",
+            trace_id="will-be-overwritten",
+        )
+        # Patch module-level cost_tracker used by agent
+        monkeypatch.setattr("src.task2_browser.agent.cost_tracker", tracker)
+        # Also seed cost under whatever trace_id the agent will use by
+        # recording after plan via side-effect.
+
+        plan = TaskPlan(
+            original_task="open example.com",
+            steps=[
+                BrowserAction(
+                    action_type=ActionType.NAVIGATE,
+                    target_description="https://example.com",
+                    value="https://example.com",
+                )
+            ],
+            estimated_complexity="easy",
+        )
+
+        async def fake_plan_task(**kwargs):
+            # After plan, dump spend onto the real trace_id
+            tid = kwargs.get("trace_id") or "t2-budget-agent"
+            tracker.record_call(
+                model="openai/gpt-5.5",
+                tokens_in=200_000,
+                tokens_out=100_000,
+                latency_ms=10,
+                task="task2_browser",
+                operation="plan",
+                trace_id=tid,
+            )
+            return plan
+
+        # Avoid real Playwright: raise after plan path... we need playwright
+        # mocked. Patch async_playwright to a minimal stub.
+        class _FakePage:
+            url = "https://example.com"
+
+        class _FakeContext:
+            async def new_page(self):
+                return _FakePage()
+
+            async def close(self):
+                return None
+
+        class _FakeBrowser:
+            async def new_context(self, **kwargs):
+                return _FakeContext()
+
+            async def close(self):
+                return None
+
+        class _FakePW:
+            chromium = type("C", (), {"launch": staticmethod(lambda **kw: _FakeBrowser())})()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return None
+
+            @property
+            def chromium(self):  # type: ignore[override]
+                return type(
+                    "Chromium",
+                    (),
+                    {"launch": staticmethod(self._launch)},
+                )()
+
+            async def _launch(self, **kwargs):
+                return _FakeBrowser()
+
+        class _FakePWCM:
+            async def __aenter__(self):
+                class PW:
+                    class chromium:
+                        @staticmethod
+                        async def launch(**kwargs):
+                            return _FakeBrowser()
+
+                return PW()
+
+            async def __aexit__(self, *a):
+                return None
+
+        monkeypatch.setattr("src.task2_browser.agent.async_playwright", lambda: _FakePWCM())
+        monkeypatch.setattr("src.task2_browser.agent.plan_task", fake_plan_task)
+        monkeypatch.setattr(
+            "src.task2_browser.agent.observe",
+            lambda *a, **k: pytest.fail("observe should not run after budget stop"),
+        )
+
+        agent = BrowserAgent(model_name="openai/gpt-5.5", headless=True)
+        result = await agent.run(
+            task_description="Go to example.com",
+            target_url="https://example.com",
+            max_steps=5,
+            trace_id="t2-budget-agent",
+            allow_fast_path=False,
+        )
+        assert result.status == "partial"
+        assert "budget_cap" in result.failure_modes
+        assert "budget" in (result.final_answer or "").lower()
