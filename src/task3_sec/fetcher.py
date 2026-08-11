@@ -53,8 +53,19 @@ def _get_headers() -> dict[str, str]:
 
 
 async def _respect_rate_limit() -> None:
-    """Apply a process-wide fair-access delay before each SEC request."""
+    """Apply process-wide fair-access delay; optional distributed limiter (Phase 4).
+
+    Prefer foundry.ratelimit when available (memory or Redis). Always keep the
+    local interval floor so a single process never bursts past ~8 rps.
+    """
     global _last_request_time
+
+    try:
+        from src.foundry.ratelimit import get_rate_limiter
+
+        await get_rate_limiter("sec_edgar").acquire(1.0)
+    except Exception:
+        pass
 
     async with _request_lock:
         now = time.time()

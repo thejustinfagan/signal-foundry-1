@@ -148,7 +148,7 @@ async def run_skill(
             return _fail_result(str(e), FailureType.REPO_NOT_FOUND, trace_id, start_time)
         await _emit("sha_fetched", commit_sha=commit_sha[:12])
 
-        # [4] Check idempotency cache
+        # [4] Check idempotency cache (L1 in-process; optional L2 via foundry.cache)
         cache_key = _make_cache_key(owner, repo, branch, skill_name, commit_sha, request.dry_run)
         async with _cache_lock:
             cached = _result_cache.get(cache_key)
@@ -164,6 +164,30 @@ async def run_skill(
                     cost_metadata={"cache_hit": True, "cost_usd": 0.0},
                     latency_ms=elapsed,
                 )
+        # L2 shared cache (memory or Redis) — best-effort
+        try:
+            from src.foundry.cache import get_cache
+
+            l2 = get_cache().get(cache_key)
+            if isinstance(l2, dict) and l2.get("result"):
+                async with _cache_lock:
+                    _result_cache[cache_key] = {
+                        "result": l2["result"],
+                        "cached_at": time.monotonic(),
+                    }
+                logger.info("cache_hit_l2", cache_key=cache_key, trace_id=trace_id)
+                await _emit("cache_hit", cache_key=cache_key[:48], layer="l2")
+                elapsed = (time.monotonic() - start_time) * 1000
+                return ExecutionResult(
+                    status=ExecutionStatus.SUCCESS,
+                    task=TaskType.CICD_SKILLS,
+                    trace_id=trace_id,
+                    result={**l2["result"], "cache_hit": True},
+                    cost_metadata={"cache_hit": True, "cost_usd": 0.0},
+                    latency_ms=elapsed,
+                )
+        except Exception:
+            pass
         await _emit("cache_miss", cache_key=cache_key[:48])
 
         # [5] Make temp dir
@@ -243,12 +267,22 @@ async def run_skill(
             "match_confidence": match_confidence,
         }
 
-        # [11] Cache result
+        # [11] Cache result (L1 + optional L2)
         async with _cache_lock:
             _result_cache[cache_key] = {
                 "result": result_data,
                 "cached_at": time.monotonic(),
             }
+        try:
+            from src.foundry.cache import get_cache
+
+            get_cache().set(
+                cache_key,
+                {"result": result_data},
+                ttl_sec=float(CACHE_TTL_SECONDS),
+            )
+        except Exception:
+            pass
 
         elapsed = (time.monotonic() - start_time) * 1000
         cost_metadata = get_cost_tracker().get_request_cost(trace_id)

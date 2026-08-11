@@ -176,8 +176,8 @@ class Settings(BaseSettings):
     )
     foundry_redis_url: str = Field(
         default="",
-        description="Redis URL for FOUNDRY_BUS=redis (optional; Phase 4 production)",
-        validation_alias=AliasChoices("foundry_redis_url", "FOUNDRY_REDIS_URL"),
+        description="Redis URL for FOUNDRY_BUS=redis / cache / rate limit (optional)",
+        validation_alias=AliasChoices("foundry_redis_url", "FOUNDRY_REDIS_URL", "REDIS_URL"),
     )
     foundry_worker_poll_interval: float = Field(
         default=1.0,
@@ -227,6 +227,46 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("foundry_topic", "FOUNDRY_TOPIC"),
     )
 
+    # Foundry Phase 4 — auth, redis, rate limit, intake, budgets
+    foundry_api_keys: str = Field(
+        default="",
+        description=(
+            "Comma-separated service API keys for /api/v1/foundry/* admin routes. "
+            "Empty disables auth (dev default)."
+        ),
+        validation_alias=AliasChoices("foundry_api_keys", "FOUNDRY_API_KEYS"),
+    )
+    foundry_alert_webhook_secret: str = Field(
+        default="",
+        description="HMAC secret for POST /api/v1/foundry/webhooks/alert",
+        validation_alias=AliasChoices(
+            "foundry_alert_webhook_secret",
+            "FOUNDRY_ALERT_WEBHOOK_SECRET",
+        ),
+    )
+    foundry_watchlist_path: str = Field(
+        default="config/sec_watchlist.json",
+        description="Path to SEC CIK watchlist JSON",
+        validation_alias=AliasChoices("foundry_watchlist_path", "FOUNDRY_WATCHLIST_PATH"),
+    )
+    foundry_sec_rps: float = Field(
+        default=8.0,
+        description="SEC aggregate rate limit (requests per second)",
+        validation_alias=AliasChoices("foundry_sec_rps", "FOUNDRY_SEC_RPS"),
+    )
+    foundry_pack_ttl_days: int = Field(
+        default=0,
+        description="Evidence pack retention TTL in days (0 = keep forever)",
+        validation_alias=AliasChoices("foundry_pack_ttl_days", "FOUNDRY_PACK_TTL_DAYS"),
+    )
+    foundry_daily_budget_usd: float = Field(
+        default=0.0,
+        description="Optional org daily spend kill-switch (0 = disabled)",
+        validation_alias=AliasChoices(
+            "foundry_daily_budget_usd",
+            "FOUNDRY_DAILY_BUDGET_USD",
+        ),
+    )
     # Zeabur deployment metadata (optional, surfaced in /health for ops visibility)
     zeabur_domain: str = Field(default="", description="Public Zeabur domain")
     zeabur_server_ip: str = Field(default="", description="Zeabur dedicated server IP")

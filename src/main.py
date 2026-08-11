@@ -122,6 +122,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Foundry Phase 4: API key auth for /api/v1/foundry/* when FOUNDRY_API_KEYS set
+try:
+    from src.foundry.auth import FoundryAuthMiddleware
+
+    app.add_middleware(FoundryAuthMiddleware)
+except Exception:
+    pass
+
 _base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _static_dir = os.path.join(_base_dir, "static")
 _templates_dir = os.path.join(_base_dir, "templates")
@@ -231,7 +239,7 @@ async def list_models(request: Request):
 
 @app.get("/metrics", tags=["System"])
 async def get_metrics(request: Request):
-    """Get aggregated cost and performance metrics."""
+    """Get aggregated cost and performance metrics (JSON — stable for demos)."""
     tracker = get_cost_tracker()
     payload = tracker.get_session_summary()
     if _prefers_html(request):
@@ -243,6 +251,29 @@ async def get_metrics(request: Request):
             "metrics",
         )
     return payload
+
+
+@app.get("/metrics/prometheus", tags=["System"])
+async def prometheus_metrics():
+    """Prometheus text exposition (does not replace JSON /metrics)."""
+    from fastapi.responses import Response
+
+    from src.foundry.prometheus_metrics import render_prometheus_text
+
+    body, content_type = render_prometheus_text()
+    return Response(content=body, media_type=content_type)
+
+
+@app.get("/foundry", response_class=HTMLResponse, tags=["UI"])
+async def foundry_ops_dashboard():
+    """Minimal Foundry ops control surface (jobs, costs, promotions, inbox)."""
+    from src.foundry.dashboard import build_dashboard_payload, render_dashboard_html
+
+    try:
+        payload = await build_dashboard_payload()
+    except Exception as e:
+        payload = {"error": str(e)[:200], "metrics": {}, "jobs": [], "promotions": []}
+    return HTMLResponse(content=render_dashboard_html(payload))
 
 
 @app.get("/", response_class=HTMLResponse, tags=["UI"])

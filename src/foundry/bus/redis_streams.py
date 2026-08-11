@@ -1,13 +1,13 @@
 """
-Redis Streams EventBus — thin optional adapter (stub by default).
+Redis Streams EventBus — production-capable thin adapter.
 
-Enabled only when FOUNDRY_BUS=redis and redis is importable. Without a live
-Redis connection the adapter fails closed on publish/subscribe with a clear
-error so single-node deployments stay on MemoryEventBus.
+Enabled when FOUNDRY_BUS=redis and FOUNDRY_REDIS_URL is set. Without redis
+package or URL, raises NotImplementedError so callers stay on MemoryEventBus.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any, Optional
 
@@ -18,14 +18,15 @@ logger = get_logger("foundry.bus.redis")
 
 
 class RedisStreamsEventBus:
-    """Optional Redis Streams backend.
+    """Redis Streams backend with consumer groups + XACK + XAUTOCLAIM support."""
 
-    Phase 2 ships a **stub**: methods raise ``NotImplementedError`` unless
-    ``FOUNDRY_REDIS_URL`` is set *and* the ``redis`` package is installed.
-    Production multi-worker bus lands in Phase 4.
-    """
-
-    def __init__(self, redis_url: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        redis_url: Optional[str] = None,
+        *,
+        default_group: str = "default",
+        claim_idle_ms: int = 60_000,
+    ) -> None:
         if redis_url is None:
             try:
                 from src.config import get_settings
@@ -34,8 +35,11 @@ class RedisStreamsEventBus:
             except Exception:
                 redis_url = ""
         self.redis_url = redis_url
+        self.default_group = default_group
+        self.claim_idle_ms = claim_idle_ms
         self._client: Any = None
         self._closed = False
+        self._groups_ready: set[str] = set()
 
     def _ensure_client(self) -> Any:
         if self._client is not None:
@@ -55,6 +59,22 @@ class RedisStreamsEventBus:
         logger.info("redis_streams_client_created")
         return self._client
 
+    def _stream(self, topic: str) -> str:
+        return f"foundry:{topic}"
+
+    async def _ensure_group(self, stream: str, group: str) -> None:
+        key = f"{stream}:{group}"
+        if key in self._groups_ready:
+            return
+        client = self._ensure_client()
+        try:
+            await client.xgroup_create(stream, group, id="0", mkstream=True)
+        except Exception as e:
+            # BUSYGROUP = already exists
+            if "BUSYGROUP" not in str(e).upper() and "already exists" not in str(e).lower():
+                logger.debug("xgroup_create_note", error=str(e)[:120])
+        self._groups_ready.add(key)
+
     async def publish(
         self,
         topic: str,
@@ -63,17 +83,15 @@ class RedisStreamsEventBus:
         headers: Optional[dict[str, str]] = None,
         message_id: Optional[str] = None,
     ) -> str:
-        """XADD to stream ``foundry:{topic}``. Stub raises without redis."""
+        """XADD to stream ``foundry:{topic}``."""
         mid = message_id or str(uuid.uuid4())
         client = self._ensure_client()
-        import json
-
         fields = {
             "message_id": mid,
             "payload": json.dumps(payload, default=str),
             "headers": json.dumps(headers or {}, default=str),
         }
-        stream_id = await client.xadd(f"foundry:{topic}", fields)
+        stream_id = await client.xadd(self._stream(topic), fields)
         logger.debug("redis_publish", topic=topic, message_id=mid, stream_id=stream_id)
         return mid
 
@@ -85,16 +103,10 @@ class RedisStreamsEventBus:
         consumer: str = "worker-1",
         timeout_sec: float = 1.0,
     ) -> Optional[BusMessage]:
-        """XREADGROUP from stream. Stub raises without redis."""
+        """XREADGROUP; on idle, attempt XAUTOCLAIM of stale pending messages."""
         client = self._ensure_client()
-        import json
-
-        stream = f"foundry:{topic}"
-        try:
-            await client.xgroup_create(stream, group, id="0", mkstream=True)
-        except Exception:
-            # Group already exists
-            pass
+        stream = self._stream(topic)
+        await self._ensure_group(stream, group)
 
         block_ms = max(1, int(timeout_sec * 1000))
         rows = await client.xreadgroup(
@@ -105,35 +117,75 @@ class RedisStreamsEventBus:
             block=block_ms,
         )
         if not rows:
+            # Try reclaim idle pending messages for multi-worker crash recovery
+            try:
+                claimed = await client.xautoclaim(
+                    stream,
+                    group,
+                    consumer,
+                    min_idle_time=self.claim_idle_ms,
+                    start_id="0-0",
+                    count=1,
+                )
+                # redis-py: (next_id, [(id, fields), ...], deleted_ids?)
+                messages = None
+                if isinstance(claimed, (list, tuple)) and len(claimed) >= 2:
+                    messages = claimed[1]
+                if messages:
+                    stream_id, fields = messages[0]
+                    return self._to_message(topic, stream_id, fields, group=group)
+            except Exception as e:
+                logger.debug("xautoclaim_skip", error=str(e)[:100])
             return None
+
         _stream_name, messages = rows[0]
         if not messages:
             return None
         stream_id, fields = messages[0]
+        return self._to_message(topic, stream_id, fields, group=group)
+
+    def _to_message(
+        self,
+        topic: str,
+        stream_id: str,
+        fields: dict[str, Any],
+        *,
+        group: str,
+    ) -> BusMessage:
         payload = json.loads(fields.get("payload") or "{}")
         headers = json.loads(fields.get("headers") or "{}")
+        if not isinstance(headers, dict):
+            headers = {}
+        headers["_redis_group"] = group
         mid = fields.get("message_id") or stream_id
         return BusMessage(
             message_id=mid,
             topic=topic,
             payload=payload if isinstance(payload, dict) else {},
-            headers=headers if isinstance(headers, dict) else {},
+            headers=headers,
             delivery_tag=stream_id,
         )
 
     async def ack(self, message: BusMessage) -> None:
         client = self._ensure_client()
-        stream = f"foundry:{message.topic}"
+        stream = self._stream(message.topic)
+        group = (message.headers or {}).get("_redis_group") or self.default_group
         if message.delivery_tag:
-            await client.xack(stream, "default", message.delivery_tag)
+            await client.xack(stream, group, message.delivery_tag)
 
     async def nack(self, message: BusMessage, *, requeue: bool = True) -> None:
-        """Redis: leave pending for claim; requeue not fully implemented in stub."""
-        _ = requeue
+        """Leave message pending for XAUTOCLAIM by another consumer.
+
+        With requeue=False, ACK and drop (poison pill).
+        """
+        if not requeue:
+            await self.ack(message)
+            logger.warning("redis_nack_dropped", message_id=message.message_id)
+            return
         logger.warning(
-            "redis_nack_stub",
+            "redis_nack_pending",
             message_id=message.message_id,
-            note="pending entry left for XAUTOCLAIM (Phase 4)",
+            note="left for XAUTOCLAIM",
         )
 
     async def close(self) -> None:
@@ -144,3 +196,4 @@ class RedisStreamsEventBus:
             except Exception:
                 pass
             self._client = None
+        self._groups_ready.clear()

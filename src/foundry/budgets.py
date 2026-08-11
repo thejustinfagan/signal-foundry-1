@@ -1,5 +1,7 @@
 """
 Unified budget guard wrapping CostTracker + global Settings ceiling.
+
+Optional org daily budget kill-switch (FOUNDRY_DAILY_BUDGET_USD) when > 0.
 """
 
 from __future__ import annotations
@@ -63,6 +65,33 @@ def check_budget(
     ceiling from Settings. No-op when the resolved cap is <= 0.
     """
     tracker = tracker or get_cost_tracker()
+    # Optional org daily kill-switch (FOUNDRY_DAILY_BUDGET_USD > 0)
+    try:
+        from src.config import get_settings
+
+        daily = float(getattr(get_settings(), "foundry_daily_budget_usd", 0.0) or 0.0)
+        if daily > 0:
+            from src.foundry.metrics_export import get_foundry_metrics
+
+            spent = float(get_foundry_metrics().snapshot().get("total_cost_usd") or 0.0)
+            if spent >= daily:
+                logger.warning(
+                    "daily_budget_kill_switch",
+                    spent_usd=spent,
+                    daily_cap=daily,
+                    trace_id=trace_id,
+                )
+                raise BudgetExceededError(
+                    trace_id=trace_id,
+                    cost_so_far=spent,
+                    cap_usd=daily,
+                    task=task or "daily",
+                )
+    except BudgetExceededError:
+        raise
+    except Exception:
+        pass
+
     effective = resolve_budget_cap(task=task, cap_usd=cap_usd, apply_global=apply_global)
     tracker.check_request_budget(trace_id, cap_usd=effective, task=task)
 
