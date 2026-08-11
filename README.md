@@ -247,8 +247,39 @@ python -m evals.task2.run_eval --vision --timeout 120   # 38-case set, Playwrigh
 - `POST /api/v1/skills/auto/stream` — SSE stream of the auto-router's plan → execute → decide → synthesize
 - `POST /api/v1/browser/execute` — Execute a browser task via natural language
 - `POST /api/v1/sec/extract` — Extract items from a 10-K filing
-- `GET /metrics` — Live cost / latency / token ledger
+- `GET /metrics` — Live cost / latency / token ledger (JSON)
+- `GET /metrics/prometheus` — Prometheus text metrics
+- `GET /foundry` — Production Foundry ops dashboard
 - `GET /api/v1/models` — Model registry (which IDs work, which provider routes)
+
+### Production Foundry (platform spine)
+
+Durable jobs, workers, publish gates, intake adapters, and a progressive improvement
+controller sit under `src/foundry/`. **Task engines are wrapped, not rewritten.**
+
+Docs: [`docs/production-foundry/PRODUCTION_FOUNDRY.md`](docs/production-foundry/PRODUCTION_FOUNDRY.md) ·
+[`RUNBOOK.md`](docs/production-foundry/RUNBOOK.md) ·
+[`SLO.md`](docs/production-foundry/SLO.md)
+
+```bash
+# API + job APIs
+export FOUNDRY_JOBS=1
+# export FOUNDRY_API_KEYS=change-me   # enable admin auth in prod
+uvicorn src.main:app --host 0.0.0.0 --port 8080
+
+# Worker (separate process)
+python -m src.worker
+# python -m src.foundry.cli worker once
+
+# Nightly improve (offline smoke; no auto-promote)
+python -m src.foundry.cli improve run-nightly --mode smoke
+
+# Optional SEC watchlist intake
+python -m src.foundry.cli intake sec-watchlist
+```
+
+Safety defaults: dry-run for write skills, HITL prompt promotion only, production
+failures land in `evals/_inbox/` (never auto-merge goldens).
 
 **Bring-your-own-key (BYOK) on the homepage.** The model selector accepts THREE optional keys:
 
@@ -1413,12 +1444,16 @@ signal-foundry/
 │   ├── config.py            # Settings + MODEL_REGISTRY (with extra_body)
 │   ├── llm_provider.py      # Unified OpenAI-compat backend
 │   ├── main.py              # FastAPI app entry
+│   ├── worker.py            # Foundry job worker entry
+│   ├── foundry/             # Production Foundry spine (jobs, bus, gates, improve, …)
 │   ├── shared/              # cost_tracker, logger, llm_utils, harness, evaluator
 │   ├── task1_cicd/          # 13-step skill engine + 4 skills + GitHub client
 │   ├── task2_browser/       # Planner, Executor, Observer, Healer, Agent
 │   └── task3_sec/           # Fetcher, normalizer, rule_parser, llm_refiner, validator, xbrl_client
 ├── evals/                   # Eval sets + committed Markdown / JSON reports
-├── prompts/                 # Versioned prompt records per task
+│   └── _inbox/              # Proposed eval cases (human review only)
+├── prompts/                 # Versioned prompt records per task (+ REGISTRY.md)
+├── docs/production-foundry/ # Phase status, RUNBOOK, SLO, architecture
 ├── templates/               # Jinja2 HTML for /, /task1, /task2, /task3
 ├── tests/                   # Offline tests + opt-in live LLM/eval tests
 ├── notes/                   # Architecture spec, progress notes, thoughts draft
@@ -1427,7 +1462,7 @@ signal-foundry/
 ├── PLANS.md                 # ExecPlan template
 ├── code_review.md           # Review checklist
 ├── zbpack.json              # Zeabur deploy config
-└── Dockerfile               # Containerised deploy
+└── Dockerfile               # Containerised deploy (non-root)
 ```
 
 ---

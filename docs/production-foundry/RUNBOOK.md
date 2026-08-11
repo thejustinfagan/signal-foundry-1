@@ -1,7 +1,7 @@
 # Production Foundry Runbook
 
-**Audience:** operators running API + worker on a single node  
-**Branch/stack:** Phase 1 spine + Phase 2 workers/gates + Phase 3 improve controller  
+**Audience:** operators running API + worker on a single node (or multi-worker + Redis)  
+**Branch/stack:** Phases 1–4 (spine, workers, improve, hardening/intake)  
 
 ---
 
@@ -117,6 +117,35 @@ python -m src.foundry.cli improve promote \
 - Failures propose cases under `evals/_inbox/` only — **never** auto-mutate golden sets.  
 - GHA: `.github/workflows/nightly-evals.yml`  
 - Details: `docs/production-foundry/PHASE3_STATUS.md`, `prompts/REGISTRY.md`
+
+---
+
+## 4c. Phase 4 ops (auth, metrics, intake)
+
+```bash
+# Protect foundry admin routes (webhooks still use their own HMAC secrets)
+export FOUNDRY_API_KEYS=long-random-key
+
+# Prometheus scrape (JSON /metrics unchanged)
+curl -s localhost:8080/metrics/prometheus | head
+
+# Ops dashboard
+open http://localhost:8080/foundry
+
+# Alert webhook (optional HMAC)
+# POST /api/v1/foundry/webhooks/alert  with X-Foundry-Signature: sha256=...
+
+# SEC watchlist poll → task3 jobs
+python -m src.foundry.cli intake sec-watchlist
+# or POST /api/v1/foundry/intake/sec-watchlist/poll
+
+# Optional Redis multi-worker
+export FOUNDRY_BUS=redis
+export FOUNDRY_REDIS_URL=redis://localhost:6379/0
+# docker compose --profile redis up
+```
+
+SLOs: [`SLO.md`](./SLO.md). Summary: [`PRODUCTION_FOUNDRY.md`](./PRODUCTION_FOUNDRY.md).
 
 ---
 
