@@ -63,8 +63,37 @@ async def lifespan(app: FastAPI):
             project=settings.langsmith_project,
             endpoint="https://api.smith.langchain.com",
         )
+
+    # Foundry Phase 1: ensure data dirs + SQLite tables exist
+    try:
+        os.makedirs(settings.evidence_pack_dir, exist_ok=True)
+        db_url = settings.database_url
+        if "sqlite" in db_url and "///" in db_url:
+            db_path = db_url.split("///", 1)[-1].split("?", 1)[0]
+            if db_path and db_path != ":memory:":
+                parent = os.path.dirname(os.path.abspath(db_path))
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+        from src.foundry.db import close_db, init_db
+
+        await init_db(settings.database_url)
+        logger.info(
+            "foundry_spine_ready",
+            database_url=settings.database_url.split("://")[0] + "://…",
+            evidence_pack_dir=settings.evidence_pack_dir,
+            foundry_enable_jobs=settings.foundry_enable_jobs,
+        )
+    except Exception as e:
+        logger.warning("foundry_spine_init_failed", error=str(e)[:200])
+
     logger.info("application_starting", environment=settings.environment)
     yield
+    try:
+        from src.foundry.db import close_db
+
+        await close_db()
+    except Exception:
+        pass
     logger.info("application_shutting_down")
 
 
@@ -142,18 +171,41 @@ async def trace_id_middleware(request: Request, call_next):
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 async def health_check(request: Request):
-    """Health check endpoint for Zeabur and monitoring."""
+    """Liveness probe — always OK if the process is up."""
     settings = get_settings()
     health = HealthResponse(environment=settings.environment)
     if _prefers_html(request):
         return _system_page(
             request,
             "System Health",
-            "Readiness snapshot for Zeabur and the three task harnesses.",
+            "Liveness snapshot for Zeabur and the three task harnesses.",
             health.model_dump(),
             "health",
         )
     return health
+
+
+@app.get("/ready", tags=["System"])
+async def readiness_check(request: Request):
+    """Readiness probe — DB connect, pack dir writable, settings loaded.
+
+    Returns 200 when ready, 503 with structured reasons when not.
+    """
+    from fastapi.responses import JSONResponse
+
+    from src.foundry.health import check_readiness
+
+    result = await check_readiness()
+    status_code = 200 if result.get("ready") else 503
+    if _prefers_html(request):
+        return _system_page(
+            request,
+            "System Readiness",
+            "Deep dependency probes for foundry spine + task harnesses.",
+            result,
+            "health",
+        )
+    return JSONResponse(content=result, status_code=status_code)
 
 
 @app.get("/api/v1/models", tags=["System"])
@@ -311,5 +363,12 @@ except ImportError:
 try:
     from src.task3_sec.router import router as task3_router
     app.include_router(task3_router, prefix="/api/v1/sec", tags=["Task 3: SEC 10-K"])
+except ImportError:
+    pass
+
+# Foundry platform spine (jobs, packs, metrics)
+try:
+    from src.foundry.router import router as foundry_router
+    app.include_router(foundry_router, prefix="/api/v1/foundry", tags=["Foundry"])
 except ImportError:
     pass
